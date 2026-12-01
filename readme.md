@@ -107,3 +107,9 @@ Open `index.html` in any modern browser. No server required.
 - Safari (WebKit fullscreen API; Screen Wake Lock on iOS 16.4+, video fallback below that and in Home Screen web apps)
 - iOS Safari / Chrome (pseudo-fullscreen overlay; keep-awake via Wake Lock where available plus looping-video fallback; add `viewport-fit=cover` + standalone meta tags for best Home Screen behavior)
 - Mobile browsers (responsive layout, touch-friendly controls)
+
+## Bonus Apps
+
+- https://mohitdhami.github.io/Pushups-counter/ 
+
+  

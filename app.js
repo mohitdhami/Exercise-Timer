@@ -8,6 +8,7 @@
     let isRunning = false;
     let isPaused = false;
     let audioCtx = null;
+    let masterGain = null; // All alert sounds route through this (0 = muted)
     let wakeLock = null; // Screen Wake Lock: held only while the timer runs
     let keepAwakeVideo = null; // Fallback for browsers without Wake Lock API
     let presets = {}; // { presetName: workoutArray }
@@ -142,11 +143,66 @@
     const nextBtn = document.getElementById('nextBtn');
 
     // Audio context
+    //
+    // Audio session: on iOS/Safari, keep everything this page plays (alert
+    // beeps and the silent keep-awake video) in the "ambient" category so it
+    // mixes with other apps' audio instead of pausing the user's music.
+    // Safari 16.4+ only. Android Chrome has no Audio Session API and does not
+    // need one: Chromium only takes Android audio focus for <audio>/<video>
+    // playback (via MediaSession), not for Web Audio. On Android the native
+    // Screen Wake Lock replaces the keep-awake video in normal use.
+    function useMixingAudioSession() {
+        try {
+            if ('audioSession' in navigator) navigator.audioSession.type = 'ambient';
+        } catch (e) {}
+    }
+
+    // Track live oscillators/buffer sources so muting can cut them off
+    // immediately, even if a multi-note alert is mid-playback.
+    const activeSoundSources = new Set();
+
+    function trackSource(source) {
+        activeSoundSources.add(source);
+        source.addEventListener('ended', () => activeSoundSources.delete(source));
+        return source;
+    }
+
+    function stopAllSounds() {
+        activeSoundSources.forEach(source => {
+            try { source.stop(); } catch (e) {}
+        });
+        activeSoundSources.clear();
+    }
+
     function getAudioCtx() {
+        useMixingAudioSession();
         if (!audioCtx) {
             audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            masterGain = audioCtx.createGain();
+            masterGain.gain.value = soundToggle.checked ? 1 : 0;
+            masterGain.connect(audioCtx.destination);
+        }
+        if (soundToggle.checked && audioCtx.state === 'suspended') {
+            audioCtx.resume().catch(() => {});
         }
         return audioCtx;
+    }
+
+    // Mute/unmute all alerts and release or re-acquire the audio context.
+    // Called from the Sound Alerts toggle (a user gesture, so iOS allows
+    // the context to be resumed/created here).
+    function setSoundEnabled(enabled) {
+        useMixingAudioSession();
+        if (enabled) {
+            getAudioCtx();
+            if (masterGain) masterGain.gain.value = 1;
+        } else {
+            stopAllSounds();
+            if (masterGain) masterGain.gain.value = 0;
+            if (audioCtx && audioCtx.state === 'running') {
+                audioCtx.suspend().catch(() => {});
+            }
+        }
     }
 
     function playBeep(freq, duration, type = 'sine') {
@@ -161,7 +217,8 @@
             gain.gain.setValueAtTime(vol, ctx.currentTime);
             gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + duration);
             osc.connect(gain);
-            gain.connect(ctx.destination);
+            gain.connect(masterGain);
+            trackSource(osc);
             osc.start(ctx.currentTime);
             osc.stop(ctx.currentTime + duration);
         } catch (e) {}
@@ -184,7 +241,9 @@
             gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + duration);
             osc.connect(gain);
             osc2.connect(gain);
-            gain.connect(ctx.destination);
+            gain.connect(masterGain);
+            trackSource(osc);
+            trackSource(osc2);
             osc.start(ctx.currentTime);
             osc2.start(ctx.currentTime);
             osc.stop(ctx.currentTime + duration);
@@ -205,7 +264,8 @@
             gain.gain.setValueAtTime(vol, ctx.currentTime);
             gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + duration);
             osc.connect(gain);
-            gain.connect(ctx.destination);
+            gain.connect(masterGain);
+            trackSource(osc);
             osc.start(ctx.currentTime);
             osc.stop(ctx.currentTime + duration);
         } catch (e) {}
@@ -228,7 +288,8 @@
             gain.gain.setValueAtTime(vol, ctx.currentTime);
             gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + duration);
             source.connect(gain);
-            gain.connect(ctx.destination);
+            gain.connect(masterGain);
+            trackSource(source);
             source.start(ctx.currentTime);
         } catch (e) {}
     }
@@ -793,7 +854,13 @@
             // away and stop preventing sleep on some iOS versions).
             video.style.cssText = 'position:fixed;bottom:0;left:0;width:16px;height:16px;opacity:0.01;pointer-events:none;z-index:-1;';
             video.loop = false; // MP4 path uses timeupdate trick (see below), not loop.
-            video.muted = false;
+            // iOS 13.4+ requires an unmuted (but silent) track for the wake
+            // lock to work (NoSleep.js PR #92); the page-wide "ambient" audio
+            // session (see useMixingAudioSession) keeps it from pausing music.
+            // Everywhere else, mute it: Chrome classifies an unmuted video as
+            // audible media and would take Android audio focus (ducking the
+            // user's music) if this fallback ever ran.
+            video.muted = !isIOSDevice();
             // NoSleep.js MP4 trick: duration > 1, so rewind before the end to loop forever.
             video.addEventListener('timeupdate', () => {
                 try {
@@ -844,6 +911,7 @@
             const video = ensureNoSleepVideo();
             if (!video) return false;
             // Must be called within a user gesture on iOS at least once.
+            useMixingAudioSession();
             const p = video.play();
             if (p && typeof p.then === 'function') {
                 await p;
@@ -1084,6 +1152,10 @@
     breakDuration.addEventListener('change', saveDurations);
     breakDurationSec.addEventListener('change', saveDurations);
 
+    soundToggle.addEventListener('change', () => {
+        setSoundEnabled(soundToggle.checked);
+    });
+
     volumeSlider.addEventListener('input', () => {
         volumeValue.textContent = volumeSlider.value + '%';
         try { localStorage.setItem('exerciseTimerVolume', volumeSlider.value); } catch (e) {}
@@ -1248,6 +1320,10 @@
     });
 
     // Init
+    // Mix alerts with other apps' audio from the start; this also covers the
+    // silent keep-awake video, which iOS would otherwise treat as playback
+    // and use to pause the user's music.
+    useMixingAudioSession();
     loadPresets();
     loadDurations();
     // Restore last session: active preset first (so highlight is correct),

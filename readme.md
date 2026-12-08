@@ -65,7 +65,8 @@ A lightweight, self-contained workout timer built with vanilla HTML, CSS, and Ja
 - **Finish sound** — a multi-note ascending melody when the workout ends.
 - **Countdown beeps** — a quick descending sweep during the last 3 seconds.
 - **Volume slider** (0–200%) with real-time percentage display.
-- **Sound toggle** to mute all alerts.
+- **Sound toggle** to mute all alerts — no sound is produced and the audio context is suspended.
+- **Mixes with other audio** — alerts play alongside music/podcasts instead of pausing them. On iOS/iPadOS this uses the Audio Session API (`ambient`, Safari 16.4+). Android Chrome needs no equivalent: its Web Audio output is not given exclusive audio focus, and the native Screen Wake Lock is used instead of the silent keep-awake video, so music keeps playing. Note: iOS may silence the alerts when the Ring/Silent switch is on, which is the trade-off for mixing.
 - Volume preference persists in `localStorage`.
 
 ### Responsive Design
